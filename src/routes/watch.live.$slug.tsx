@@ -86,6 +86,7 @@ function WatchLive() {
   // Hidden or removed channels never fall back to the static list.
   if (!dbCh) throw notFound();
 
+  const primeTvId = /^primetv-([a-z0-9-]{1,60})$/.exec(slug)?.[1];
   const staticCh = findChannelBySlug(slug);
   const logo = dbCh.logo || staticCh?.logo;
   const isBeinMax = /bein\s*sports?\s*max/i.test(dbCh.name);
@@ -118,11 +119,20 @@ function WatchLive() {
         </div>
 
         <div className="mt-5">
-          <HlsPlayer key={slug} src={`/api/public/legacy-master?slug=${encodeURIComponent(slug)}`} preferredHeight={preferredHeight} title={dbCh.name} />
+          <HlsPlayer
+            key={slug}
+            src={`/api/public/legacy-master?slug=${encodeURIComponent(slug)}`}
+            preferredHeight={preferredHeight}
+            title={dbCh.name}
+          />
         </div>
 
         <p className="mt-4 text-[12px] text-muted-foreground">
-          {preferredHeight ? `Starts at ${preferredHeight}p on beIN MAX. Use the quality menu to change it.` : "Quality adapts to your connection."}{" "}
+          {primeTvId
+            ? "Quality adapts to your connection."
+            : preferredHeight
+              ? `Starts at ${preferredHeight}p on beIN MAX. Use the quality menu to change it.`
+              : "Quality adapts to your connection."}{" "}
           <Link to="/faq" className="underline">
             Playback help
           </Link>
