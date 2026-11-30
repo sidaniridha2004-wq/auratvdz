@@ -4,7 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, useMemo, useEffect, type ReactNode } from "react";
 import { Search, RefreshCw, X } from "lucide-react";
-import { getMatches } from "@/lib/matches.functions";
+import { getMatches, type Match } from "@/lib/matches.functions";
 import { useChannels, CHANNELS_QUERY_KEY } from "@/lib/channels-client";
 import { categoryFor } from "@/lib/channel-category";
 import { SiteHeader } from "@/components/SiteHeader";
@@ -61,6 +61,7 @@ function ErrorView({ message, reset }: { message: string; reset: () => void }) {
 }
 
 type Day = "yesterday" | "today" | "tomorrow";
+const EMPTY_MATCHES: Match[] = [];
 
 function SectionHead({
   kicker,
@@ -100,15 +101,9 @@ function Home() {
     staleTime: 2 * 60_000,
   });
 
-  const matches = useMemo(() => {
-    const list = rawMatches ?? [];
-    const sourceNow = new Date(Date.now() + 3 * 3600_000);
-    const offset = day === "yesterday" ? -1 : day === "tomorrow" ? 1 : 0;
-    sourceNow.setUTCDate(sourceNow.getUTCDate() + offset);
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const targetKey = `${sourceNow.getUTCFullYear()}-${pad(sourceNow.getUTCMonth() + 1)}-${pad(sourceNow.getUTCDate())}`;
-    return list.filter((m) => !m.kickoffIso || m.kickoffIso.slice(0, 10) === targetKey);
-  }, [rawMatches, day]);
+  // The server already filters fixtures in Africa/Algiers time. Comparing the
+  // UTC date portion here can hide late-night local fixtures.
+  const matches = rawMatches ?? EMPTY_MATCHES;
 
   const liveMatches = useMemo(() => matches.filter((m) => m.status === "live"), [matches]);
   const otherMatches = useMemo(() => matches.filter((m) => m.status !== "live"), [matches]);
