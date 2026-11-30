@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { serverSupabase } from "@/lib/admin-auth.server";
 import { signedProxyUrl, type ProxyTarget } from "@/lib/stream-sign.server";
 import { findChannelBySlug } from "@/lib/m3u-channels";
+import { getPrimeTvStream } from "@/lib/primetv-api.server";
 
 // Redirects to a signed proxy URL. Database-managed channels are preferred;
 // the bundled catalogue is used when the database has no row for a fallback
@@ -33,22 +34,38 @@ export const Route = createFileRoute("/api/public/legacy-master")({
         const slug = (url.searchParams.get("slug") ?? "").trim();
         if (!/^[a-z0-9-]{1,80}$/.test(slug)) return new Response("bad slug", { status: 400 });
 
-        // Use a static entry as the immediate fallback, then prefer an active
-        // admin-managed row when Supabase is configured and contains one.
-        let streamUrl = findChannelBySlug(slug)?.url ?? "";
-        try {
-          const supabase = serverSupabase();
-          const { data } = await supabase
-            .from("channels")
-            .select("stream_url,is_active")
-            .eq("slug", slug)
-            .maybeSingle();
-          if (data?.is_active && data.stream_url) streamUrl = String(data.stream_url);
-        } catch {
-          // Static catalogue remains available when Supabase is not configured.
+        const primeTvId = /^primetv-([a-z0-9-]{1,60})$/.exec(slug)?.[1];
+        let target: ProxyTarget | null = null;
+        if (primeTvId) {
+          try {
+            const stream = await getPrimeTvStream(primeTvId);
+            if (!stream) return new Response("not found", { status: 404 });
+            target = { url: stream.url, ua: stream.userAgent, referer: stream.referer };
+          } catch (error) {
+            console.error(
+              "[auratv] PrimeTV playback lookup failed:",
+              error instanceof Error ? error.message.slice(0, 300) : "upstream failure",
+            );
+            return new Response("upstream error", { status: 502 });
+          }
+        } else {
+          // Use a static entry as the immediate fallback, then prefer an active
+          // admin-managed row when Supabase is configured and contains one.
+          let streamUrl = findChannelBySlug(slug)?.url ?? "";
+          try {
+            const supabase = serverSupabase();
+            const { data } = await supabase
+              .from("channels")
+              .select("stream_url,is_active")
+              .eq("slug", slug)
+              .maybeSingle();
+            if (data?.is_active && data.stream_url) streamUrl = String(data.stream_url);
+          } catch {
+            // Static catalogue remains available when Supabase is not configured.
+          }
+          target = parsePipeUrl(streamUrl);
         }
 
-        const target = parsePipeUrl(streamUrl);
         if (!target) return new Response("not found", { status: 404 });
 
         return new Response(null, {
