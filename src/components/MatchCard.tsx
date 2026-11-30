@@ -7,10 +7,20 @@ import { useChannelsBySlug } from "@/lib/channels-client";
 import { findChannelForMatch, yacineIdFromSlug } from "@/lib/match-channel";
 import { ChannelLogo } from "./ChannelLogo";
 
-type Resolved = { kind: "yacine"; id: string; label: string; logo?: string } | null;
+type Resolved =
+  | { kind: "yacine"; id: string; label: string; logo?: string }
+  | { kind: "prime-event"; slug: string; label: string }
+  | null;
 
 /** Uses the fresh server-side match mapping, with the client directory as fallback. */
 function resolveChannel(match: Match, bySlug: Map<string, M3uChannel>): Resolved {
+  if (match.watchSlug) {
+    return {
+      kind: "prime-event",
+      slug: match.watchSlug,
+      label: `${match.homeTeam} vs ${match.awayTeam}`,
+    };
+  }
   if (match.channelId) {
     return {
       kind: "yacine",
@@ -22,9 +32,9 @@ function resolveChannel(match: Match, bySlug: Map<string, M3uChannel>): Resolved
   if (!match.channel) return null;
   const found = findChannelForMatch(match.channel, bySlug.values());
   if (!found) return null;
-  const id = yacineIdFromSlug(found.slug);
-  if (!id) return null;
-  return { kind: "yacine", id, label: found.name, logo: found.logo || undefined };
+  const yacineId = yacineIdFromSlug(found.slug);
+  if (!yacineId) return null;
+  return { kind: "yacine", id: yacineId, label: found.name, logo: found.logo || undefined };
 }
 
 function useLocalKickoff(iso: string | null) {
@@ -35,7 +45,11 @@ function useLocalKickoff(iso: string | null) {
     if (Number.isNaN(d.getTime())) return setOut(null);
     setOut({
       time: new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }).format(d),
-      date: new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short" }).format(d),
+      date: new Intl.DateTimeFormat(undefined, {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+      }).format(d),
     });
   }, [iso]);
   return out;
@@ -73,9 +87,19 @@ function Status({ m, localTime }: { m: Match; localTime: string | null }) {
 
 function Team({ name, logo, align }: { name: string; logo?: string; align: "start" | "end" }) {
   return (
-    <div className={`flex min-w-0 flex-1 items-center gap-3 ${align === "end" ? "flex-row-reverse text-right" : ""}`}>
+    <div
+      className={`flex min-w-0 flex-1 items-center gap-3 ${align === "end" ? "flex-row-reverse text-right" : ""}`}
+    >
       {logo ? (
-        <img src={logo} alt={`${name} crest`} loading="lazy" decoding="async" width={40} height={40} className="h-10 w-10 shrink-0 object-contain" />
+        <img
+          src={logo}
+          alt={`${name} crest`}
+          loading="lazy"
+          decoding="async"
+          width={40}
+          height={40}
+          className="h-10 w-10 shrink-0 object-contain"
+        />
       ) : (
         <span aria-hidden className="h-10 w-10 shrink-0 rounded-full bg-muted" />
       )}
@@ -107,7 +131,9 @@ export function MatchCard({ match }: { match: Match }) {
         <Team name={match.homeTeam} logo={match.homeLogo} align="start" />
         <div className="w-[84px] shrink-0 text-center">
           {showScore ? (
-            <div className="font-display text-[30px] leading-none">{match.score.replace(/-/g, " – ")}</div>
+            <div className="font-display text-[30px] leading-none">
+              {match.score.replace(/-/g, " – ")}
+            </div>
           ) : countdown ? (
             <>
               <div className="font-display text-[22px] leading-none text-accent">{countdown}</div>
@@ -122,7 +148,7 @@ export function MatchCard({ match }: { match: Match }) {
 
       <div className="rule mt-auto flex flex-wrap items-center justify-between gap-2 pt-3 text-[12px] text-muted-foreground">
         <span className="flex min-w-0 items-center gap-2">
-          {ch?.logo ? (
+          {ch && "logo" in ch && ch.logo ? (
             <ChannelLogo src={ch.logo} name={ch.label} size={20} />
           ) : (
             <Tv className="h-4 w-4 shrink-0" aria-hidden />
@@ -143,6 +169,19 @@ export function MatchCard({ match }: { match: Match }) {
   );
 
   if (!ch) return inner;
+  if (ch.kind === "prime-event") {
+    return (
+      <Link
+        to="/watch/live/$slug"
+        params={{ slug: ch.slug }}
+        search={{ name: ch.label }}
+        className="block h-full"
+        aria-label={`Watch ${ch.label}`}
+      >
+        {inner}
+      </Link>
+    );
+  }
   return (
     <Link
       to="/watch/$channelId"
