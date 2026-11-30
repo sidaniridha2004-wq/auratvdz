@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { serverSupabase } from "@/lib/admin-auth.server";
 import { signedProxyUrl, type ProxyTarget } from "@/lib/stream-sign.server";
 import { findChannelBySlug } from "@/lib/m3u-channels";
-import { getPrimeTvStream } from "@/lib/primetv-api.server";
+import { getPrimeTvLiveEventStream, getPrimeTvStream } from "@/lib/primetv-api.server";
 
 // Redirects to a signed proxy URL. Database-managed channels are preferred;
 // the bundled catalogue is used when the database has no row for a fallback
@@ -35,8 +35,21 @@ export const Route = createFileRoute("/api/public/legacy-master")({
         if (!/^[a-z0-9-]{1,80}$/.test(slug)) return new Response("bad slug", { status: 400 });
 
         const primeTvId = /^primetv-([a-z0-9-]{1,60})$/.exec(slug)?.[1];
+        const primeEventId = /^footfy-(\d{1,20})$/.exec(slug)?.[1];
         let target: ProxyTarget | null = null;
-        if (primeTvId) {
+        if (primeEventId) {
+          try {
+            const stream = await getPrimeTvLiveEventStream(primeEventId);
+            if (!stream) return new Response("not found", { status: 404 });
+            target = { url: stream.url, ua: stream.userAgent, referer: stream.referer };
+          } catch (error) {
+            console.error(
+              "[auratv] PrimeTV match playback lookup failed:",
+              error instanceof Error ? error.message.slice(0, 300) : "upstream failure",
+            );
+            return new Response("upstream error", { status: 502 });
+          }
+        } else if (primeTvId) {
           try {
             const stream = await getPrimeTvStream(primeTvId);
             if (!stream) return new Response("not found", { status: 404 });

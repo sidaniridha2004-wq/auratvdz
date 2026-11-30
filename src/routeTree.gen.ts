@@ -37,6 +37,8 @@ import { Route as ApiPublicMasterRouteImport } from './routes/api/public/master'
 import { Route as ApiPublicProbeRouteImport } from './routes/api/public/probe'
 import { Route as ApiPublicStreamRouteImport } from './routes/api/public/stream'
 import { Route as ApiPublicSubtitleRouteImport } from './routes/api/public/subtitle'
+import { Route as ApiPublicVixEmbedRouteImport } from './routes/api/public/vix-embed'
+import { Route as ApiPublicVixProbeRouteImport } from './routes/api/public/vix-probe'
 import { Route as PlayMovieIdRouteImport } from './routes/play.movie.$id'
 import { Route as TitleKindIdRouteImport } from './routes/title.$kind.$id'
 import { Route as WatchLiveSlugRouteImport } from './routes/watch.live.$slug'
@@ -183,6 +185,16 @@ const ApiPublicSubtitleRoute = ApiPublicSubtitleRouteImport.update({
   path: '/api/public/subtitle',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicVixEmbedRoute = ApiPublicVixEmbedRouteImport.update({
+  id: '/api/public/vix-embed',
+  path: '/api/public/vix-embed',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicVixProbeRoute = ApiPublicVixProbeRouteImport.update({
+  id: '/api/public/vix-probe',
+  path: '/api/public/vix-probe',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PlayMovieIdRoute = PlayMovieIdRouteImport.update({
   id: '/play/movie/$id',
   path: '/play/movie/$id',
@@ -238,6 +250,8 @@ export interface FileRoutesByFullPath {
   '/api/public/probe': typeof ApiPublicProbeRoute
   '/api/public/stream': typeof ApiPublicStreamRoute
   '/api/public/subtitle': typeof ApiPublicSubtitleRoute
+  '/api/public/vix-embed': typeof ApiPublicVixEmbedRoute
+  '/api/public/vix-probe': typeof ApiPublicVixProbeRoute
   '/play/movie/$id': typeof PlayMovieIdRoute
   '/title/$kind/$id': typeof TitleKindIdRoute
   '/watch/live/$slug': typeof WatchLiveSlugRoute
@@ -273,6 +287,8 @@ export interface FileRoutesByTo {
   '/api/public/probe': typeof ApiPublicProbeRoute
   '/api/public/stream': typeof ApiPublicStreamRoute
   '/api/public/subtitle': typeof ApiPublicSubtitleRoute
+  '/api/public/vix-embed': typeof ApiPublicVixEmbedRoute
+  '/api/public/vix-probe': typeof ApiPublicVixProbeRoute
   '/play/movie/$id': typeof PlayMovieIdRoute
   '/title/$kind/$id': typeof TitleKindIdRoute
   '/watch/live/$slug': typeof WatchLiveSlugRoute
@@ -309,6 +325,8 @@ export interface FileRoutesById {
   '/api/public/probe': typeof ApiPublicProbeRoute
   '/api/public/stream': typeof ApiPublicStreamRoute
   '/api/public/subtitle': typeof ApiPublicSubtitleRoute
+  '/api/public/vix-embed': typeof ApiPublicVixEmbedRoute
+  '/api/public/vix-probe': typeof ApiPublicVixProbeRoute
   '/play/movie/$id': typeof PlayMovieIdRoute
   '/title/$kind/$id': typeof TitleKindIdRoute
   '/watch/live/$slug': typeof WatchLiveSlugRoute
@@ -346,6 +364,8 @@ export interface FileRouteTypes {
     | '/api/public/probe'
     | '/api/public/stream'
     | '/api/public/subtitle'
+    | '/api/public/vix-embed'
+    | '/api/public/vix-probe'
     | '/play/movie/$id'
     | '/title/$kind/$id'
     | '/watch/live/$slug'
@@ -381,6 +401,8 @@ export interface FileRouteTypes {
     | '/api/public/probe'
     | '/api/public/stream'
     | '/api/public/subtitle'
+    | '/api/public/vix-embed'
+    | '/api/public/vix-probe'
     | '/play/movie/$id'
     | '/title/$kind/$id'
     | '/watch/live/$slug'
@@ -416,6 +438,8 @@ export interface FileRouteTypes {
     | '/api/public/probe'
     | '/api/public/stream'
     | '/api/public/subtitle'
+    | '/api/public/vix-embed'
+    | '/api/public/vix-probe'
     | '/play/movie/$id'
     | '/title/$kind/$id'
     | '/watch/live/$slug'
@@ -452,6 +476,8 @@ export interface RootRouteChildren {
   ApiPublicProbeRoute: typeof ApiPublicProbeRoute
   ApiPublicStreamRoute: typeof ApiPublicStreamRoute
   ApiPublicSubtitleRoute: typeof ApiPublicSubtitleRoute
+  ApiPublicVixEmbedRoute: typeof ApiPublicVixEmbedRoute
+  ApiPublicVixProbeRoute: typeof ApiPublicVixProbeRoute
   PlayMovieIdRoute: typeof PlayMovieIdRoute
   TitleKindIdRoute: typeof TitleKindIdRoute
   WatchLiveSlugRoute: typeof WatchLiveSlugRoute
@@ -657,6 +683,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicSubtitleRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/vix-embed': {
+      id: '/api/public/vix-embed'
+      path: '/api/public/vix-embed'
+      fullPath: '/api/public/vix-embed'
+      preLoaderRoute: typeof ApiPublicVixEmbedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/vix-probe': {
+      id: '/api/public/vix-probe'
+      path: '/api/public/vix-probe'
+      fullPath: '/api/public/vix-probe'
+      preLoaderRoute: typeof ApiPublicVixProbeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/play/movie/$id': {
       id: '/play/movie/$id'
       path: '/play/movie/$id'
@@ -724,6 +764,8 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPublicProbeRoute: ApiPublicProbeRoute,
   ApiPublicStreamRoute: ApiPublicStreamRoute,
   ApiPublicSubtitleRoute: ApiPublicSubtitleRoute,
+  ApiPublicVixEmbedRoute: ApiPublicVixEmbedRoute,
+  ApiPublicVixProbeRoute: ApiPublicVixProbeRoute,
   PlayMovieIdRoute: PlayMovieIdRoute,
   TitleKindIdRoute: TitleKindIdRoute,
   WatchLiveSlugRoute: WatchLiveSlugRoute,
