@@ -1,9 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { fetchYacineDirectory, fetchYacineEvents } from "./yacine-api.server";
-import { discoverYacineConfig } from "./yacine-discovery.server";
-import { normaliseChannelName } from "./match-channel";
-import { getPrimeTvLiveEvents } from "./primetv-api.server";
+import { findChannelForMatch } from "./match-channel";
+import { getPrimeTvChannels, getPrimeTvLiveEvents } from "./primetv-api.server";
+import { getYsscoresFixtures, type YsscoresFixture } from "./primetv-events.server";
+import type { M3uChannel } from "./m3u-channels";
 
 export interface Match {
   id: string;
@@ -19,6 +19,8 @@ export interface Match {
   channel: string;
   /** Current rotating Yacine channel id, resolved alongside the event feed. */
   channelId?: string;
+  /** Stable PrimeTV catalog slug matched from the fixture's broadcaster. */
+  channelSlug?: string;
   channelLogo?: string;
   commentator: string;
   competition: string;
@@ -31,35 +33,86 @@ type Day = "today" | "yesterday" | "tomorrow" | "home";
 
 const TZ = "Africa/Algiers";
 
-const dateKey = (timestamp: number) =>
-  new Intl.DateTimeFormat("en-CA", {
-    timeZone: TZ,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date(timestamp));
-
-const targetDateKey = (day: Day) => {
-  const offset = day === "yesterday" ? -1 : day === "tomorrow" ? 1 : 0;
-  return dateKey(Date.now() + offset * 86_400_000);
-};
-
-const statusFor = (start: number, end: number): Match["status"] => {
-  const now = Math.floor(Date.now() / 1000);
-  if (now < start) return "soon";
-  if (!end || now <= end) return "live";
-  return "finished";
-};
-
 const statusLabelFor = (status: Match["status"]) => {
   if (status === "live") return "Live";
   if (status === "soon") return "Upcoming";
   if (status === "finished") return "Finished";
-  return "";
+  return "Status unavailable";
 };
 
 const safeLogo = (raw: unknown): string =>
   typeof raw === "string" && /^https:\/\//i.test(raw) ? raw : "";
+
+function primeTvChannels(channels: Awaited<ReturnType<typeof getPrimeTvChannels>>): M3uChannel[] {
+  return channels.map((channel) => ({
+    slug: `primetv-${channel.id}`,
+    name: channel.name,
+    group: channel.category,
+    logo: safeLogo(channel.logo),
+    url: "",
+  }));
+}
+
+function fixtureToMatch(fixture: YsscoresFixture, channels: M3uChannel[]): Match {
+  const resolved = fixture.channel ? findChannelForMatch(fixture.channel, channels) : null;
+  const statusLabel = statusLabelFor(fixture.status);
+  return {
+    id: `primetv-match-${fixture.id}`,
+    homeTeam: fixture.homeTeam,
+    homeLogo: safeLogo(fixture.homeLogo),
+    awayTeam: fixture.awayTeam,
+    awayLogo: safeLogo(fixture.awayLogo),
+    time: new Intl.DateTimeFormat("en-GB", {
+      timeZone: TZ,
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(fixture.kickoff * 1000)),
+    kickoffIso: new Date(fixture.kickoff * 1000).toISOString(),
+    score: fixture.score,
+    status: fixture.status,
+    statusLabel,
+    channel: fixture.channel,
+    channelSlug: resolved?.slug,
+    channelLogo: safeLogo(resolved?.logo),
+    commentator: fixture.commentator,
+    competition: fixture.competition,
+    url: fixture.url,
+    source: "primetv",
+  };
+}
+
+function teamKey(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function directEventToMatch(
+  event: Awaited<ReturnType<typeof getPrimeTvLiveEvents>>[number],
+): Match {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    id: `primetv-event-${event.id}`,
+    homeTeam: event.homeTeam,
+    homeLogo: "",
+    awayTeam: event.awayTeam,
+    awayLogo: "",
+    time: "Live now",
+    kickoffIso: new Date(now * 1000).toISOString(),
+    score: "",
+    status: "live",
+    statusLabel: "Live",
+    channel: "PrimeTV Live",
+    commentator: "",
+    competition: event.competition,
+    url: "",
+    source: "primetv",
+    watchSlug: `footfy-${event.id}`,
+  };
+}
 
 export const getMatches = createServerFn({ method: "GET" })
   .inputValidator(
@@ -68,91 +121,71 @@ export const getMatches = createServerFn({ method: "GET" })
     }),
   )
   .handler(async ({ data }) => {
-    if (data.day === "today" || data.day === "home") {
-      try {
-        const liveEvents = await getPrimeTvLiveEvents();
-        if (liveEvents.length > 0) {
-          const now = Math.floor(Date.now() / 1000);
-          return liveEvents.map(
-            (event): Match => ({
-              id: `primetv-event-${event.id}`,
-              homeTeam: event.homeTeam,
-              homeLogo: "",
-              awayTeam: event.awayTeam,
-              awayLogo: "",
-              time: "Live now",
-              kickoffIso: new Date(now * 1000).toISOString(),
-              score: "",
-              status: "live",
-              statusLabel: "Live",
-              channel: "PrimeTV Live",
-              commentator: "",
-              competition: event.competition,
-              url: "",
-              source: "primetv",
-              watchSlug: `footfy-${event.id}`,
-            }),
+    try {
+      const [fixtures, primeChannels] = await Promise.all([
+        getYsscoresFixtures(data.day),
+        getPrimeTvChannels().catch((error: unknown) => {
+          console.warn(
+            "[auratv] PrimeTV channel catalog unavailable; match schedules will be shown without playback links.",
+            error instanceof Error ? error.message.slice(0, 200) : "upstream failure",
+          );
+          return [];
+        }),
+      ]);
+      const channels = primeTvChannels(primeChannels);
+      const matches = fixtures.map((fixture) => fixtureToMatch(fixture, channels));
+
+      if (data.day === "today" || data.day === "home") {
+        try {
+          const directEvents = await getPrimeTvLiveEvents();
+          for (const event of directEvents) {
+            const home = teamKey(event.homeTeam);
+            const away = teamKey(event.awayTeam);
+            const duplicate = matches.find(
+              (match) =>
+                (teamKey(match.homeTeam) === home && teamKey(match.awayTeam) === away) ||
+                (teamKey(match.homeTeam) === away && teamKey(match.awayTeam) === home),
+            );
+            if (duplicate) {
+              duplicate.watchSlug = `footfy-${event.id}`;
+              continue;
+            }
+            matches.push(directEventToMatch(event));
+          }
+        } catch (error) {
+          console.warn(
+            "[auratv] PrimeTV direct live streams unavailable; keeping the YS Scores schedule.",
+            error instanceof Error ? error.message.slice(0, 200) : "upstream failure",
           );
         }
-      } catch (error) {
-        console.warn(
-          "[auratv] PrimeTV match feed unavailable; using the Yacine schedule.",
-          error instanceof Error ? error.message.slice(0, 200) : "upstream failure",
+      }
+
+      return matches.sort((a, b) => {
+        if (a.status === "live" && b.status !== "live") return -1;
+        if (b.status === "live" && a.status !== "live") return 1;
+        return (
+          (a.kickoffIso ? Date.parse(a.kickoffIso) : 0) -
+          (b.kickoffIso ? Date.parse(b.kickoffIso) : 0)
         );
-      }
-    }
-
-    try {
-      await discoverYacineConfig();
-      // Resolve schedule and channel IDs from the same API generation so a
-      // rotated Yacine channel can still be opened from its fixture.
-      const [events, directory] = await Promise.all([
-        fetchYacineEvents(),
-        fetchYacineDirectory().catch(() => null),
-      ]);
-      const wanted = targetDateKey(data.day === "home" ? "today" : data.day);
-      const channelByName = new Map<string, { id: string; logo: string }>();
-      for (const channel of directory?.channels ?? []) {
-        const key = normaliseChannelName(channel.name);
-        if (key && !channelByName.has(key))
-          channelByName.set(key, { id: channel.id, logo: channel.logo });
-      }
-
-      return events
-        .filter((event) => dateKey(event.startTime * 1000) === wanted)
-        .map((event): Match => {
-          const status = statusFor(event.startTime, event.endTime);
-          const resolved = channelByName.get(normaliseChannelName(event.channel));
-          return {
-            id: `yacine-event-${event.id}`,
-            homeTeam: event.home.name,
-            homeLogo: safeLogo(event.home.logo),
-            awayTeam: event.away.name,
-            awayLogo: safeLogo(event.away.logo),
-            time: new Intl.DateTimeFormat("en-GB", {
-              timeZone: TZ,
-              hour: "2-digit",
-              minute: "2-digit",
-              hour12: false,
-            }).format(new Date(event.startTime * 1000)),
-            kickoffIso: new Date(event.startTime * 1000).toISOString(),
-            score: "",
-            status,
-            statusLabel: statusLabelFor(status),
-            channel: event.channel,
-            channelId: resolved?.id,
-            channelLogo: safeLogo(resolved?.logo),
-            commentator: event.commentary,
-            competition: event.competition,
-            url: "",
-            source: "yacine",
-          };
-        });
+      });
     } catch (error) {
+      if (data.day === "today" || data.day === "home") {
+        try {
+          const directEvents = await getPrimeTvLiveEvents();
+          if (directEvents.length > 0) return directEvents.map(directEventToMatch);
+        } catch (fallbackError) {
+          console.warn(
+            "[auratv] PrimeTV direct live-event fallback unavailable.",
+            fallbackError instanceof Error
+              ? fallbackError.message.slice(0, 160)
+              : "upstream failure",
+          );
+        }
+      }
       console.error(
-        "[auratv] Both match schedule sources are unavailable:",
+        "[auratv] PrimeTV match schedule unavailable.",
         error instanceof Error ? error.message.slice(0, 200) : "upstream failure",
       );
-      throw new Error("Match schedules are temporarily unavailable.");
+      throw new Error("PrimeTV match schedules are temporarily unavailable.");
     }
   });

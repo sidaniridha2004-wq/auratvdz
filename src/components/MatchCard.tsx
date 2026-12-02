@@ -9,6 +9,7 @@ import { ChannelLogo } from "./ChannelLogo";
 
 type Resolved =
   | { kind: "yacine"; id: string; label: string; logo?: string }
+  | { kind: "prime-channel"; slug: string; label: string; logo?: string }
   | { kind: "prime-event"; slug: string; label: string }
   | null;
 
@@ -19,6 +20,15 @@ function resolveChannel(match: Match, bySlug: Map<string, M3uChannel>): Resolved
       kind: "prime-event",
       slug: match.watchSlug,
       label: `${match.homeTeam} vs ${match.awayTeam}`,
+    };
+  }
+  if (match.channelSlug) {
+    const channel = bySlug.get(match.channelSlug);
+    return {
+      kind: "prime-channel",
+      slug: match.channelSlug,
+      label: channel?.name || match.channel,
+      logo: channel?.logo || match.channelLogo || undefined,
     };
   }
   if (match.channelId) {
@@ -32,6 +42,15 @@ function resolveChannel(match: Match, bySlug: Map<string, M3uChannel>): Resolved
   if (!match.channel) return null;
   const found = findChannelForMatch(match.channel, bySlug.values());
   if (!found) return null;
+  const primeTvId = /^primetv-([a-z0-9-]{1,60})$/.exec(found.slug)?.[1];
+  if (primeTvId) {
+    return {
+      kind: "prime-channel",
+      slug: found.slug,
+      label: found.name,
+      logo: found.logo || undefined,
+    };
+  }
   const yacineId = yacineIdFromSlug(found.slug);
   if (!yacineId) return null;
   return { kind: "yacine", id: yacineId, label: found.name, logo: found.logo || undefined };
@@ -177,6 +196,19 @@ export function MatchCard({ match }: { match: Match }) {
         search={{ name: ch.label }}
         className="block h-full"
         aria-label={`Watch ${ch.label}`}
+      >
+        {inner}
+      </Link>
+    );
+  }
+  if (ch.kind === "prime-channel") {
+    return (
+      <Link
+        to="/watch/live/$slug"
+        params={{ slug: ch.slug }}
+        search={{ name: ch.label }}
+        className="block h-full"
+        aria-label={`Watch ${match.homeTeam} vs ${match.awayTeam} on ${ch.label}`}
       >
         {inner}
       </Link>
