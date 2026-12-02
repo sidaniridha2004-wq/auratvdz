@@ -11,8 +11,8 @@ export interface QualitySource {
 
 interface Props {
   src?: string;
-  /** Direct (unproxied) URL used as a last-resort fallback. Never shown to the user. */
-  rawUrl?: string;
+  /** Alternate stream source loaded if the primary feed fails. */
+  fallbackSrc?: string;
   preferredHeight?: number;
   sources?: QualitySource[];
   mirrors?: string[];
@@ -44,7 +44,7 @@ function orientation(): OrientationLike | undefined {
   return typeof screen === "undefined" ? undefined : (screen.orientation as unknown as OrientationLike | undefined);
 }
 
-export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, title }: Props) {
+export function HlsPlayer({ src, fallbackSrc, preferredHeight, sources, mirrors, title }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -71,10 +71,10 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
     return ranked[0]?.i ?? 0;
   })();
   const [sourceIdx, setSourceIdx] = useState<number>(initialSourceIdx);
-  const [useRaw, setUseRaw] = useState(false);
+  const [useFallback, setUseFallback] = useState(false);
   const baseSrc = sources && sources.length ? sources[sourceIdx]?.url : src;
   const proxiedSrc = mirrorIdx >= 0 && mirrors && mirrors[mirrorIdx] ? mirrors[mirrorIdx] : baseSrc;
-  const effectiveSrc = useRaw && rawUrl ? rawUrl : proxiedSrc;
+  const effectiveSrc = useFallback && fallbackSrc ? fallbackSrc : proxiedSrc;
 
   const [levels, setLevels] = useState<Level[]>([]);
   const [currentLevel, setCurrentLevel] = useState<number>(-1);
@@ -209,6 +209,11 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
     loadTimer = setTimeout(() => {
       if (cancelled) return;
       if (video.readyState < 2) {
+        if (!useFallback && fallbackSrc) {
+          setUseFallback(true);
+          setRetryNonce((n) => n + 1);
+          return;
+        }
         setError("This stream is not responding right now.");
         setLoading(false);
       }
@@ -216,8 +221,8 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
 
     const scheduleRetry = (reason: string) => {
       if (cancelled) return;
-      if (!useRaw && rawUrl) {
-        setUseRaw(true);
+      if (!useFallback && fallbackSrc) {
+        setUseFallback(true);
         setRetryNonce((n) => n + 1);
         return;
       }
@@ -320,7 +325,7 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
       hlsRef.current?.destroy();
       hlsRef.current = null;
     };
-  }, [effectiveSrc, retryNonce, preferredHeight, sources, rawUrl, useRaw]);
+  }, [effectiveSrc, retryNonce, preferredHeight, sources, fallbackSrc, useFallback]);
 
   const pickLevel = (idx: number) => {
     const hls = hlsRef.current;
