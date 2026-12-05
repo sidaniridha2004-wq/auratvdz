@@ -346,13 +346,17 @@ export async function getPrimeTvCatalog(): Promise<CatalogPackage[]> {
   }
 }
 
-export async function getPrimeTvStream(channelId: string): Promise<PrimeTvStream | null> {
+export async function getPrimeTvStreams(channelId: string): Promise<PrimeTvStream[]> {
   const catalog = await getPrimeTvCatalog();
   for (const pkg of catalog) {
     const channel = pkg.channels.find((item) => item.id === channelId);
-    if (channel) return channel.streams[0] ?? null;
+    if (channel) return channel.streams;
   }
-  return null;
+  return [];
+}
+
+export async function getPrimeTvStream(channelId: string): Promise<PrimeTvStream | null> {
+  return (await getPrimeTvStreams(channelId))[0] ?? null;
 }
 
 export async function getPrimeTvChannels(): Promise<PrimeTvChannel[]> {
@@ -575,9 +579,13 @@ export async function getPrimeTvLiveEvents(): Promise<PrimeTvLiveEvent[]> {
   }
 }
 
-export async function getPrimeTvLiveEventStream(eventId: string): Promise<PrimeTvStream | null> {
-  if (!/^\d{1,20}$/.test(eventId)) return null;
+export async function getPrimeTvLiveEventStreams(eventId: string): Promise<PrimeTvStream[]> {
+  if (!/^\d{1,20}$/.test(eventId)) return [];
   await getPrimeTvLiveEvents();
   const event = liveEventsCache?.events.find((item) => item.id === eventId);
-  return event?.streams[0] ?? null;
+  return event?.streams ?? [];
+}
+
+export async function getPrimeTvLiveEventStream(eventId: string): Promise<PrimeTvStream | null> {
+  return (await getPrimeTvLiveEventStreams(eventId))[0] ?? null;
 }

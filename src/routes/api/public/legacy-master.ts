@@ -2,7 +2,14 @@ import { createFileRoute } from "@tanstack/react-router";
 import { serverSupabase } from "@/lib/admin-auth.server";
 import { signedProxyUrl, type ProxyTarget } from "@/lib/stream-sign.server";
 import { findChannelBySlug } from "@/lib/m3u-channels";
-import { getPrimeTvLiveEventStream, getPrimeTvStream } from "@/lib/primetv-api.server";
+import {
+  getPrimeTvLiveEventStreams,
+  getPrimeTvStreams,
+} from "@/lib/primetv-api.server";
+import {
+  MAX_PRIMETV_SOURCE_PROBES,
+  selectPlayablePrimeTvSource,
+} from "@/lib/primetv-stream-select.server";
 import { findChannelForMatch, normaliseChannelName } from "@/lib/match-channel";
 import { discoverYacineConfig } from "@/lib/yacine-discovery.server";
 import { fetchYacineChannelVariants, fetchYacineDirectory } from "@/lib/yacine-api.server";
@@ -64,8 +71,14 @@ export const Route = createFileRoute("/api/public/legacy-master")({
 
         const primeTvId = /^primetv-([a-z0-9-]{1,60})$/.exec(slug)?.[1];
         const primeEventId = /^footfy-(\d{1,20})$/.exec(slug)?.[1];
+        const sourceAttemptText = url.searchParams.get("sourceAttempt") ?? "0";
+        if (!/^\d{1,2}$/.test(sourceAttemptText)) {
+          return new Response("bad source attempt", { status: 400 });
+        }
+        const sourceAttempt = Number(sourceAttemptText);
         const fallback = url.searchParams.get("fallback");
         let target: ProxyTarget | null = null;
+        let primeTvSource: { index: number; count: number } | null = null;
         if (primeTvId && fallback === "yacine") {
           try {
             target = await findYacineFallback(url.searchParams.get("name") ?? "");
@@ -79,9 +92,32 @@ export const Route = createFileRoute("/api/public/legacy-master")({
           }
         } else if (primeEventId) {
           try {
-            const stream = await getPrimeTvLiveEventStream(primeEventId);
-            if (!stream) return new Response("not found", { status: 404 });
-            target = { url: stream.url, ua: stream.userAgent, referer: stream.referer };
+            const streams = await getPrimeTvLiveEventStreams(primeEventId);
+            if (!streams.length) return new Response("not found", { status: 404 });
+            if (streams.length > MAX_PRIMETV_SOURCE_PROBES) {
+              console.warn(
+                `[auratv] PrimeTV event has ${streams.length} sources; probing the first ${MAX_PRIMETV_SOURCE_PROBES}.`,
+              );
+            }
+            const selected = await selectPlayablePrimeTvSource(
+              streams.map((stream) => ({
+                url: stream.url,
+                ua: stream.userAgent,
+                referer: stream.referer,
+              })),
+              sourceAttempt,
+            );
+            for (const failure of selected.failures) {
+              const status = failure.status ? `, HTTP ${failure.status}` : "";
+              console.warn(
+                `[auratv] PrimeTV event source ${failure.index + 1} unavailable (${failure.reason}${status}).`,
+              );
+            }
+            if (!selected.target || selected.index === null) {
+              return new Response("upstream unavailable", { status: 502 });
+            }
+            target = selected.target;
+            primeTvSource = { index: selected.index, count: selected.count };
           } catch (error) {
             console.error(
               "[auratv] PrimeTV match playback lookup failed:",
@@ -91,9 +127,32 @@ export const Route = createFileRoute("/api/public/legacy-master")({
           }
         } else if (primeTvId) {
           try {
-            const stream = await getPrimeTvStream(primeTvId);
-            if (!stream) return new Response("not found", { status: 404 });
-            target = { url: stream.url, ua: stream.userAgent, referer: stream.referer };
+            const streams = await getPrimeTvStreams(primeTvId);
+            if (!streams.length) return new Response("not found", { status: 404 });
+            if (streams.length > MAX_PRIMETV_SOURCE_PROBES) {
+              console.warn(
+                `[auratv] PrimeTV channel has ${streams.length} sources; probing the first ${MAX_PRIMETV_SOURCE_PROBES}.`,
+              );
+            }
+            const selected = await selectPlayablePrimeTvSource(
+              streams.map((stream) => ({
+                url: stream.url,
+                ua: stream.userAgent,
+                referer: stream.referer,
+              })),
+              sourceAttempt,
+            );
+            for (const failure of selected.failures) {
+              const status = failure.status ? `, HTTP ${failure.status}` : "";
+              console.warn(
+                `[auratv] PrimeTV source ${failure.index + 1} unavailable (${failure.reason}${status}).`,
+              );
+            }
+            if (!selected.target || selected.index === null) {
+              return new Response("upstream unavailable", { status: 502 });
+            }
+            target = selected.target;
+            primeTvSource = { index: selected.index, count: selected.count };
           } catch (error) {
             console.error(
               "[auratv] PrimeTV playback lookup failed:",
@@ -121,10 +180,14 @@ export const Route = createFileRoute("/api/public/legacy-master")({
 
         if (!target) return new Response("not found", { status: 404 });
 
+        const signedLocation = await signedProxyUrl(target);
+        const location = primeTvSource
+          ? `${signedLocation}&ptv_source_index=${primeTvSource.index}&ptv_source_count=${primeTvSource.count}`
+          : signedLocation;
         return new Response(null, {
           status: 302,
           headers: {
-            location: await signedProxyUrl(target),
+            location,
             "cache-control": "private, max-age=20",
             "x-content-type-options": "nosniff",
           },
