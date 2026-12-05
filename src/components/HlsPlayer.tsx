@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback, type MouseEvent } from "react";
 import Hls from "hls.js";
+import type { MediaPlayerClass } from "dashjs";
 import { RefreshCw, AlertTriangle, Settings, Check, Wifi, Zap, ArrowLeft, Maximize, Minimize } from "lucide-react";
 import { isAndroidTV, isCapacitor } from "@/lib/tv-navigation";
 
@@ -48,6 +49,7 @@ export function HlsPlayer({ src, fallbackSrc, preferredHeight, sources, mirrors,
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const dashRef = useRef<MediaPlayerClass | null>(null);
   const retriesRef = useRef(0);
   // Set once the rung the viewer asked for has failed, so the next reload
   // falls back to auto instead of pinning a dead feed again.
@@ -181,6 +183,7 @@ export function HlsPlayer({ src, fallbackSrc, preferredHeight, sources, mirrors,
     setActiveHeight(null);
 
     let cancelled = false;
+    const probeController = new AbortController();
     let loadTimer: ReturnType<typeof setTimeout> | undefined;
     const clearLoadTimer = () => {
       if (loadTimer) clearTimeout(loadTimer);
@@ -241,80 +244,114 @@ export function HlsPlayer({ src, fallbackSrc, preferredHeight, sources, mirrors,
     };
 
     let onErr: (() => void) | undefined;
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        // Never cap by player size: a small window used to pin every stream to
-        // 720p even after the viewer picked 1080p from the quality menu.
-        capLevelToPlayerSize: false,
-        maxBufferLength: 30,
-        // Segment links are signed and expire; a few quick retries cover the
-        // gap while the master playlist is refreshed.
-        fragLoadingMaxRetry: 4,
-        levelLoadingMaxRetry: 4,
-        manifestLoadingMaxRetry: 2,
-        progressive: true,
-        // Assume a decent connection so auto mode opens around 720p and
-        // climbs, instead of starting on the lowest rung every time.
-        abrEwmaDefaultEstimate: 2_500_000,
-      });
-      hlsRef.current = hls;
-      hls.loadSource(effectiveSrc);
-      hls.attachMedia(video);
+    const startHls = () => {
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          // Never cap by player size: a small window used to pin every stream to
+          // 720p even after the viewer picked 1080p from the quality menu.
+          capLevelToPlayerSize: false,
+          maxBufferLength: 30,
+          // Segment links are signed and expire; a few quick retries cover the
+          // gap while the master playlist is refreshed.
+          fragLoadingMaxRetry: 4,
+          levelLoadingMaxRetry: 4,
+          manifestLoadingMaxRetry: 2,
+          progressive: true,
+          // Assume a decent connection so auto mode opens around 720p and
+          // climbs, instead of starting on the lowest rung every time.
+          abrEwmaDefaultEstimate: 2_500_000,
+        });
+        hlsRef.current = hls;
+        hls.loadSource(effectiveSrc);
+        hls.attachMedia(video);
 
-      hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
-        clearLoadTimer();
-        const ls: Level[] = (data.levels || []).map((l, i) => ({
-          index: i,
-          height: l.height ?? 0,
-          bitrate: l.bitrate ?? 0,
-          label: l.height ? `${l.height}p` : `${Math.round((l.bitrate ?? 0) / 1000)} kbps`,
-        }));
-        setLevels(ls);
-        if (!sources && preferredHeight && !pinBrokenRef.current && ls.length > 0) {
-          // Pin the rung the viewer picked (a channel opened from a "1080"
-          // category plays 1080p); the menu still lists every other rung.
-          const withHeight = ls.filter((l) => l.height > 0);
-          if (withHeight.length > 0) {
-            const best = withHeight.reduce((a, b) =>
-              Math.abs(a.height - preferredHeight) <= Math.abs(b.height - preferredHeight) ? a : b,
-            );
-            hls.startLevel = best.index;
-            hls.currentLevel = best.index;
-            setCurrentLevel(best.index);
-            setActiveHeight(best.height);
+        hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
+          clearLoadTimer();
+          const ls: Level[] = (data.levels || []).map((l, i) => ({
+            index: i,
+            height: l.height ?? 0,
+            bitrate: l.bitrate ?? 0,
+            label: l.height ? `${l.height}p` : `${Math.round((l.bitrate ?? 0) / 1000)} kbps`,
+          }));
+          setLevels(ls);
+          if (!sources && preferredHeight && !pinBrokenRef.current && ls.length > 0) {
+            // Pin the rung the viewer picked (a channel opened from a "1080"
+            // category plays 1080p); the menu still lists every other rung.
+            const withHeight = ls.filter((l) => l.height > 0);
+            if (withHeight.length > 0) {
+              const best = withHeight.reduce((a, b) =>
+                Math.abs(a.height - preferredHeight) <= Math.abs(b.height - preferredHeight) ? a : b,
+              );
+              hls.startLevel = best.index;
+              hls.currentLevel = best.index;
+              setCurrentLevel(best.index);
+              setActiveHeight(best.height);
+            }
           }
-        }
-      });
-      hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
-        const lvl = hls.levels?.[data.level];
-        if (lvl) setActiveHeight(lvl.height ?? null);
-      });
-      hls.on(Hls.Events.ERROR, (_e, data) => {
-        if (!data.fatal) return;
-        // Media errors (codec hiccups) can usually be recovered in place;
-        // anything else reloads from the master so expired links are re-minted.
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && retriesRef.current < MAX_AUTO_RETRIES) {
-          retriesRef.current += 1;
-          hls.recoverMediaError();
+        });
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
+          const lvl = hls.levels?.[data.level];
+          if (lvl) setActiveHeight(lvl.height ?? null);
+        });
+        hls.on(Hls.Events.ERROR, (_e, data) => {
+          if (!data.fatal) return;
+          // Media errors (codec hiccups) can usually be recovered in place;
+          // anything else reloads from the master so expired links are re-minted.
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && retriesRef.current < MAX_AUTO_RETRIES) {
+            retriesRef.current += 1;
+            hls.recoverMediaError();
+            return;
+          }
+          // A pinned rung that keeps failing should not be pinned again; let
+          // the reload pick from whatever rungs are still alive.
+          if (hls.currentLevel !== -1 && !hls.autoLevelEnabled) pinBrokenRef.current = true;
+          scheduleRetry("Stream unavailable.");
+        });
+      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+        video.src = effectiveSrc;
+        onErr = () => scheduleRetry("Stream unavailable.");
+        video.addEventListener("error", onErr);
+      } else {
+        setError("Your browser cannot play HLS video.");
+        setLoading(false);
+      }
+    };
+
+    const startPlayback = async () => {
+      try {
+        const response = await fetch(effectiveSrc, { signal: probeController.signal });
+        const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+        await response.body?.cancel();
+        if (cancelled) return;
+        if (!response.ok) {
+          scheduleRetry("Stream unavailable.");
           return;
         }
-        // A pinned rung that keeps failing should not be pinned again; let
-        // the reload pick from whatever rungs are still alive.
-        if (hls.currentLevel !== -1 && !hls.autoLevelEnabled) pinBrokenRef.current = true;
-        scheduleRetry("Stream unavailable.");
-      });
-    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      video.src = effectiveSrc;
-      onErr = () => scheduleRetry("Stream unavailable.");
-      video.addEventListener("error", onErr);
-    } else {
-      setError("Your browser cannot play HLS video.");
-      setLoading(false);
-    }
+        if (contentType.includes("application/dash+xml")) {
+          const { MediaPlayer } = await import("dashjs");
+          if (cancelled) return;
+          const dash = MediaPlayer().create();
+          dashRef.current = dash;
+          dash.on(MediaPlayer.events.STREAM_INITIALIZED, clearLoadTimer);
+          dash.on(MediaPlayer.events.ERROR, () => scheduleRetry("Stream unavailable."));
+          dash.initialize(video, effectiveSrc, true);
+          return;
+        }
+        if (contentType.includes("text/html")) {
+          scheduleRetry("The provider returned a page instead of a media stream.");
+          return;
+        }
+        startHls();
+      } catch {
+        if (!cancelled) scheduleRetry("Stream unavailable.");
+      }
+    };
+    void startPlayback();
 
     return () => {
       cancelled = true;
+      probeController.abort();
       clearLoadTimer();
       video.removeEventListener("canplay", onCanPlay);
       video.removeEventListener("canplaythrough", onCanPlay);
@@ -324,6 +361,8 @@ export function HlsPlayer({ src, fallbackSrc, preferredHeight, sources, mirrors,
       if (onErr) video.removeEventListener("error", onErr);
       hlsRef.current?.destroy();
       hlsRef.current = null;
+      dashRef.current?.destroy();
+      dashRef.current = null;
     };
   }, [effectiveSrc, retryNonce, preferredHeight, sources, fallbackSrc, useFallback]);
 

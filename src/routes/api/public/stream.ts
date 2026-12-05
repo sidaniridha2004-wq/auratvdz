@@ -1,6 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { assertSafeUrlResolved } from "@/lib/ssrf-guard";
 import { signedProxyUrl, verifyProxyParams, type ProxyTarget } from "@/lib/stream-sign.server";
+import {
+  expandDashTemplate,
+  ProtectedDashManifestError,
+  rewriteDashManifest,
+  UnsupportedDashManifestError,
+} from "@/lib/dash-manifest.server";
 
 // Relays HLS playlists and segments that need a specific Referer or
 // User-Agent. Only links minted by our own master-playlist routes are
@@ -15,7 +21,8 @@ const MAX_REDIRECTS = 5;
 const UPSTREAM_TIMEOUT_MS = 15_000;
 const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
 const SNIFF_BYTES = 512 * 1024;
-const DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+const DEFAULT_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
 const CORS: Record<string, string> = {
   "access-control-allow-origin": "*",
@@ -27,7 +34,12 @@ const CORS: Record<string, string> = {
 function plain(status: number, body: string) {
   return new Response(body, {
     status,
-    headers: { ...CORS, "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" },
+    headers: {
+      ...CORS,
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    },
   });
 }
 
@@ -41,11 +53,16 @@ async function fetchFollowingRedirects(
     const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
     let response: Response;
     try {
-      response = await fetch(current.toString(), { headers, redirect: "manual", signal: controller.signal });
+      response = await fetch(current.toString(), {
+        headers,
+        redirect: "manual",
+        signal: controller.signal,
+      });
     } finally {
       clearTimeout(timer);
     }
-    if (![301, 302, 303, 307, 308].includes(response.status)) return { response, finalUrl: current };
+    if (![301, 302, 303, 307, 308].includes(response.status))
+      return { response, finalUrl: current };
     const location = response.headers.get("location");
     if (!location) return { response, finalUrl: current };
     current = await assertSafeUrlResolved(new URL(location, current).toString());
@@ -63,7 +80,12 @@ async function rewritePlaylist(text: string, base: URL, parent: ProxyTarget): Pr
       return Promise.resolve("");
     }
     if (!/^https?:\/\//i.test(absolute)) return Promise.resolve("");
-    return signedProxyUrl({ url: absolute, referer: parent.referer, ua: parent.ua, exp: parent.exp });
+    return signedProxyUrl({
+      url: absolute,
+      referer: parent.referer,
+      ua: parent.ua,
+      exp: parent.exp,
+    });
   };
 
   const out: string[] = [];
@@ -100,9 +122,25 @@ function looksLikePlaylist(contentType: string, url: URL): boolean {
   return path.endsWith(".m3u8") || path.endsWith(".m3u");
 }
 
+function looksLikeDashManifest(contentType: string, url: URL): boolean {
+  return (
+    contentType.includes("application/dash+xml") || url.pathname.toLowerCase().endsWith(".mpd")
+  );
+}
+
 function mightBePlaylist(contentType: string, length: number | null): boolean {
   if (length !== null && length > SNIFF_BYTES) return false;
-  return contentType === "" || contentType.startsWith("text/") || contentType.includes("octet-stream");
+  return (
+    contentType === "" ||
+    contentType.startsWith("text/") ||
+    contentType.includes("application/xml") ||
+    contentType.includes("application/dash+xml") ||
+    contentType.includes("octet-stream")
+  );
+}
+
+function isDashManifest(text: string): boolean {
+  return /^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<(?:[\w.-]+:)?MPD(?:\s|>)/i.test(text);
 }
 
 export const Route = createFileRoute("/api/public/stream")({
@@ -111,8 +149,13 @@ export const Route = createFileRoute("/api/public/stream")({
       OPTIONS: async () => new Response(null, { status: 204, headers: CORS }),
       GET: async ({ request }) => {
         const url = new URL(request.url);
-        const target = await verifyProxyParams(url.searchParams.get("u"), url.searchParams.get("s"));
-        if (!target) return plain(403, "forbidden");
+        const signedTarget = await verifyProxyParams(
+          url.searchParams.get("u"),
+          url.searchParams.get("s"),
+        );
+        if (!signedTarget) return plain(403, "forbidden");
+        const target = expandDashTemplate(signedTarget, url.searchParams);
+        if (!target) return plain(400, "bad dash template");
 
         let parsed: URL;
         try {
@@ -149,23 +192,37 @@ export const Route = createFileRoute("/api/public/stream")({
 
         const contentType = (upstream.headers.get("content-type") ?? "").toLowerCase();
         const declaredLength = Number(upstream.headers.get("content-length"));
-        const length = Number.isFinite(declaredLength) && declaredLength > 0 ? declaredLength : null;
+        const length =
+          Number.isFinite(declaredLength) && declaredLength > 0 ? declaredLength : null;
 
         let playlistText: string | null = null;
+        let dashManifestText: string | null = null;
         let bufferedBody: ArrayBuffer | null = null;
 
         if (looksLikePlaylist(contentType, finalUrl) || looksLikePlaylist(contentType, parsed)) {
-          if (length !== null && length > MAX_PLAYLIST_BYTES) return plain(502, "playlist too large");
+          if (length !== null && length > MAX_PLAYLIST_BYTES)
+            return plain(502, "playlist too large");
           playlistText = await upstream.text();
           if (playlistText.length > MAX_PLAYLIST_BYTES) return plain(502, "playlist too large");
+        } else if (
+          looksLikeDashManifest(contentType, finalUrl) ||
+          looksLikeDashManifest(contentType, parsed)
+        ) {
+          if (length !== null && length > MAX_PLAYLIST_BYTES)
+            return plain(502, "manifest too large");
+          dashManifestText = await upstream.text();
+          if (dashManifestText.length > MAX_PLAYLIST_BYTES) return plain(502, "manifest too large");
         } else if (mightBePlaylist(contentType, length)) {
           // Tokenised playlist URLs often have no extension and a generic
           // content type; peek at the body before deciding.
           bufferedBody = await upstream.arrayBuffer();
           if (bufferedBody.byteLength <= MAX_PLAYLIST_BYTES) {
-            const head = new TextDecoder().decode(bufferedBody.slice(0, 16));
-            if (head.trimStart().startsWith("#EXTM3U")) {
-              playlistText = new TextDecoder().decode(bufferedBody);
+            const bodyText = new TextDecoder().decode(bufferedBody);
+            if (bodyText.trimStart().startsWith("#EXTM3U")) {
+              playlistText = bodyText;
+              bufferedBody = null;
+            } else if (isDashManifest(bodyText)) {
+              dashManifestText = bodyText;
               bufferedBody = null;
             }
           }
@@ -184,6 +241,38 @@ export const Route = createFileRoute("/api/public/stream")({
           });
         }
 
+        if (dashManifestText !== null) {
+          try {
+            const rewritten = await rewriteDashManifest(
+              dashManifestText,
+              finalUrl,
+              target,
+              (segmentTarget) => signedProxyUrl(segmentTarget),
+            );
+            return new Response(rewritten, {
+              status: 200,
+              headers: {
+                ...CORS,
+                "content-type": "application/dash+xml",
+                "cache-control": "no-store",
+                "x-content-type-options": "nosniff",
+              },
+            });
+          } catch (error) {
+            if (error instanceof ProtectedDashManifestError) {
+              return plain(415, "protected DASH streams are not supported");
+            }
+            if (error instanceof UnsupportedDashManifestError) {
+              return plain(415, "unsupported DASH manifest");
+            }
+            console.error(
+              "[auratv] DASH manifest rewrite failed:",
+              error instanceof Error ? error.message.slice(0, 160) : "upstream failure",
+            );
+            return plain(502, "DASH manifest unavailable");
+          }
+        }
+
         const passHeaders = new Headers({
           ...CORS,
           "cache-control": "private, max-age=120",
@@ -193,7 +282,10 @@ export const Route = createFileRoute("/api/public/stream")({
           const value = upstream.headers.get(name);
           if (value) passHeaders.set(name, value);
         }
-        return new Response(bufferedBody ?? upstream.body, { status: upstream.status, headers: passHeaders });
+        return new Response(bufferedBody ?? upstream.body, {
+          status: upstream.status,
+          headers: passHeaders,
+        });
       },
     },
   },
