@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback, type MouseEvent } from "react";
 import Hls from "hls.js";
+import type { MediaPlayerClass } from "dashjs";
 import { RefreshCw, AlertTriangle, Settings, Check, Wifi, Zap, ArrowLeft, Maximize, Minimize } from "lucide-react";
 import { isAndroidTV, isCapacitor } from "@/lib/tv-navigation";
 
@@ -11,8 +12,10 @@ export interface QualitySource {
 
 interface Props {
   src?: string;
-  /** Direct (unproxied) URL used as a last-resort fallback. Never shown to the user. */
-  rawUrl?: string;
+  /** Alternate stream source loaded if the primary feed fails. */
+  fallbackSrc?: string;
+  /** Retry later PrimeTV API sources before switching to the alternate feed. */
+  sourceFailover?: boolean;
   preferredHeight?: number;
   sources?: QualitySource[];
   mirrors?: string[];
@@ -44,11 +47,25 @@ function orientation(): OrientationLike | undefined {
   return typeof screen === "undefined" ? undefined : (screen.orientation as unknown as OrientationLike | undefined);
 }
 
-export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, title }: Props) {
+export function HlsPlayer({
+  src,
+  fallbackSrc,
+  sourceFailover = false,
+  preferredHeight,
+  sources,
+  mirrors,
+  title,
+}: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const dashRef = useRef<MediaPlayerClass | null>(null);
   const retriesRef = useRef(0);
+  const retryScheduledRef = useRef(false);
+  const requestedSourceAttemptRef = useRef(0);
+  const selectedSourceIndexRef = useRef(-1);
+  const sourceCountRef = useRef(0);
+  const sourceExhaustedRef = useRef(false);
   // Set once the rung the viewer asked for has failed, so the next reload
   // falls back to auto instead of pinning a dead feed again.
   const pinBrokenRef = useRef(false);
@@ -57,6 +74,7 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
   const [retryNonce, setRetryNonce] = useState(0);
   const [retrying, setRetrying] = useState(false);
   const [mirrorIdx, setMirrorIdx] = useState(-1);
+  const [sourceAttempt, setSourceAttempt] = useState(0);
   const [buffering, setBuffering] = useState(false);
 
   const initialSourceIdx = (() => {
@@ -71,10 +89,14 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
     return ranked[0]?.i ?? 0;
   })();
   const [sourceIdx, setSourceIdx] = useState<number>(initialSourceIdx);
-  const [useRaw, setUseRaw] = useState(false);
-  const baseSrc = sources && sources.length ? sources[sourceIdx]?.url : src;
+  const [useFallback, setUseFallback] = useState(false);
+  const sourceRequestSrc =
+    sourceFailover && src && sourceAttempt > 0
+      ? `${src}${src.includes("?") ? "&" : "?"}sourceAttempt=${sourceAttempt}`
+      : src;
+  const baseSrc = sources && sources.length ? sources[sourceIdx]?.url : sourceRequestSrc;
   const proxiedSrc = mirrorIdx >= 0 && mirrors && mirrors[mirrorIdx] ? mirrors[mirrorIdx] : baseSrc;
-  const effectiveSrc = useRaw && rawUrl ? rawUrl : proxiedSrc;
+  const effectiveSrc = useFallback && fallbackSrc ? fallbackSrc : proxiedSrc;
 
   const [levels, setLevels] = useState<Level[]>([]);
   const [currentLevel, setCurrentLevel] = useState<number>(-1);
@@ -158,7 +180,14 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
 
   const manualRetry = useCallback(() => {
     retriesRef.current = 0;
+    retryScheduledRef.current = false;
     pinBrokenRef.current = false;
+    requestedSourceAttemptRef.current = 0;
+    selectedSourceIndexRef.current = -1;
+    sourceCountRef.current = 0;
+    sourceExhaustedRef.current = false;
+    setSourceAttempt(0);
+    setUseFallback(false);
     setError(null);
     setLoading(true);
     setRetryNonce((n) => n + 1);
@@ -179,8 +208,12 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
     setLevels([]);
     setCurrentLevel(-1);
     setActiveHeight(null);
+    retryScheduledRef.current = false;
+    requestedSourceAttemptRef.current = sourceFailover ? sourceAttempt : 0;
+    sourceExhaustedRef.current = false;
 
     let cancelled = false;
+    const probeController = new AbortController();
     let loadTimer: ReturnType<typeof setTimeout> | undefined;
     const clearLoadTimer = () => {
       if (loadTimer) clearTimeout(loadTimer);
@@ -190,6 +223,7 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
       if (cancelled) return;
       setLoading(false);
       setBuffering(false);
+      setRetrying(false);
       retriesRef.current = 0;
       clearLoadTimer();
     };
@@ -209,15 +243,27 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
     loadTimer = setTimeout(() => {
       if (cancelled) return;
       if (video.readyState < 2) {
-        setError("This stream is not responding right now.");
-        setLoading(false);
+        scheduleRetry("This stream is not responding right now.");
       }
     }, LOAD_TIMEOUT_MS);
 
     const scheduleRetry = (reason: string) => {
-      if (cancelled) return;
-      if (!useRaw && rawUrl) {
-        setUseRaw(true);
+      if (cancelled || retryScheduledRef.current) return;
+      retryScheduledRef.current = true;
+      if (!useFallback && sourceFailover && !sourceExhaustedRef.current) {
+        const nextAttempt =
+          Math.max(selectedSourceIndexRef.current, requestedSourceAttemptRef.current) + 1;
+        if (sourceCountRef.current > 0 && nextAttempt < sourceCountRef.current) {
+          retriesRef.current = 0;
+          setSourceAttempt(nextAttempt);
+          setRetrying(true);
+          setLoading(true);
+          setRetryNonce((n) => n + 1);
+          return;
+        }
+      }
+      if (!useFallback && fallbackSrc) {
+        setUseFallback(true);
         setRetryNonce((n) => n + 1);
         return;
       }
@@ -236,80 +282,133 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
     };
 
     let onErr: (() => void) | undefined;
-    if (Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        // Never cap by player size: a small window used to pin every stream to
-        // 720p even after the viewer picked 1080p from the quality menu.
-        capLevelToPlayerSize: false,
-        maxBufferLength: 30,
-        // Segment links are signed and expire; a few quick retries cover the
-        // gap while the master playlist is refreshed.
-        fragLoadingMaxRetry: 4,
-        levelLoadingMaxRetry: 4,
-        manifestLoadingMaxRetry: 2,
-        progressive: true,
-        // Assume a decent connection so auto mode opens around 720p and
-        // climbs, instead of starting on the lowest rung every time.
-        abrEwmaDefaultEstimate: 2_500_000,
-      });
-      hlsRef.current = hls;
-      hls.loadSource(effectiveSrc);
-      hls.attachMedia(video);
+    const startHls = (mediaSrc: string) => {
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          // Never cap by player size: a small window used to pin every stream to
+          // 720p even after the viewer picked 1080p from the quality menu.
+          capLevelToPlayerSize: false,
+          maxBufferLength: 30,
+          // Segment links are signed and expire; a few quick retries cover the
+          // gap while the master playlist is refreshed.
+          fragLoadingMaxRetry: 4,
+          levelLoadingMaxRetry: 4,
+          manifestLoadingMaxRetry: 2,
+          progressive: true,
+          // Assume a decent connection so auto mode opens around 720p and
+          // climbs, instead of starting on the lowest rung every time.
+          abrEwmaDefaultEstimate: 2_500_000,
+        });
+        hlsRef.current = hls;
+        hls.loadSource(mediaSrc);
+        hls.attachMedia(video);
 
-      hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
-        clearLoadTimer();
-        const ls: Level[] = (data.levels || []).map((l, i) => ({
-          index: i,
-          height: l.height ?? 0,
-          bitrate: l.bitrate ?? 0,
-          label: l.height ? `${l.height}p` : `${Math.round((l.bitrate ?? 0) / 1000)} kbps`,
-        }));
-        setLevels(ls);
-        if (!sources && preferredHeight && !pinBrokenRef.current && ls.length > 0) {
-          // Pin the rung the viewer picked (a channel opened from a "1080"
-          // category plays 1080p); the menu still lists every other rung.
-          const withHeight = ls.filter((l) => l.height > 0);
-          if (withHeight.length > 0) {
-            const best = withHeight.reduce((a, b) =>
-              Math.abs(a.height - preferredHeight) <= Math.abs(b.height - preferredHeight) ? a : b,
-            );
-            hls.startLevel = best.index;
-            hls.currentLevel = best.index;
-            setCurrentLevel(best.index);
-            setActiveHeight(best.height);
+        hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
+          clearLoadTimer();
+          const ls: Level[] = (data.levels || []).map((l, i) => ({
+            index: i,
+            height: l.height ?? 0,
+            bitrate: l.bitrate ?? 0,
+            label: l.height ? `${l.height}p` : `${Math.round((l.bitrate ?? 0) / 1000)} kbps`,
+          }));
+          setLevels(ls);
+          if (!sources && preferredHeight && !pinBrokenRef.current && ls.length > 0) {
+            // Pin the rung the viewer picked (a channel opened from a "1080"
+            // category plays 1080p); the menu still lists every other rung.
+            const withHeight = ls.filter((l) => l.height > 0);
+            if (withHeight.length > 0) {
+              const best = withHeight.reduce((a, b) =>
+                Math.abs(a.height - preferredHeight) <= Math.abs(b.height - preferredHeight) ? a : b,
+              );
+              hls.startLevel = best.index;
+              hls.currentLevel = best.index;
+              setCurrentLevel(best.index);
+              setActiveHeight(best.height);
+            }
+          }
+        });
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
+          const lvl = hls.levels?.[data.level];
+          if (lvl) setActiveHeight(lvl.height ?? null);
+        });
+        hls.on(Hls.Events.ERROR, (_e, data) => {
+          if (!data.fatal) return;
+          // Media errors (codec hiccups) can usually be recovered in place;
+          // anything else reloads from the master so expired links are re-minted.
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && retriesRef.current < MAX_AUTO_RETRIES) {
+            retriesRef.current += 1;
+            hls.recoverMediaError();
+            return;
+          }
+          // A pinned rung that keeps failing should not be pinned again; let
+          // the reload pick from whatever rungs are still alive.
+          if (hls.currentLevel !== -1 && !hls.autoLevelEnabled) pinBrokenRef.current = true;
+          scheduleRetry("Stream unavailable.");
+        });
+      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+        video.src = mediaSrc;
+        onErr = () => scheduleRetry("Stream unavailable.");
+        video.addEventListener("error", onErr);
+      } else {
+        setError("Your browser cannot play HLS video.");
+        setLoading(false);
+      }
+    };
+
+    const startPlayback = async () => {
+      try {
+        const response = await fetch(effectiveSrc, { signal: probeController.signal });
+        const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+        await response.body?.cancel();
+        if (cancelled) return;
+        if (sourceFailover) {
+          const responseUrl = new URL(response.url || effectiveSrc, window.location.href);
+          const selectedText = responseUrl.searchParams.get("ptv_source_index");
+          const countText = responseUrl.searchParams.get("ptv_source_count");
+          const selectedIndex = selectedText === null ? Number.NaN : Number(selectedText);
+          const sourceCount = countText === null ? Number.NaN : Number(countText);
+          if (
+            Number.isInteger(selectedIndex) &&
+            selectedIndex >= 0 &&
+            Number.isInteger(sourceCount) &&
+            sourceCount > selectedIndex
+          ) {
+            selectedSourceIndexRef.current = selectedIndex;
+            sourceCountRef.current = sourceCount;
+          } else {
+            sourceExhaustedRef.current = true;
           }
         }
-      });
-      hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
-        const lvl = hls.levels?.[data.level];
-        if (lvl) setActiveHeight(lvl.height ?? null);
-      });
-      hls.on(Hls.Events.ERROR, (_e, data) => {
-        if (!data.fatal) return;
-        // Media errors (codec hiccups) can usually be recovered in place;
-        // anything else reloads from the master so expired links are re-minted.
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && retriesRef.current < MAX_AUTO_RETRIES) {
-          retriesRef.current += 1;
-          hls.recoverMediaError();
+        if (!response.ok) {
+          scheduleRetry("Stream unavailable.");
           return;
         }
-        // A pinned rung that keeps failing should not be pinned again; let
-        // the reload pick from whatever rungs are still alive.
-        if (hls.currentLevel !== -1 && !hls.autoLevelEnabled) pinBrokenRef.current = true;
-        scheduleRetry("Stream unavailable.");
-      });
-    } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      video.src = effectiveSrc;
-      onErr = () => scheduleRetry("Stream unavailable.");
-      video.addEventListener("error", onErr);
-    } else {
-      setError("Your browser cannot play HLS video.");
-      setLoading(false);
-    }
+        const mediaSrc = response.url || effectiveSrc;
+        if (contentType.includes("application/dash+xml")) {
+          const { MediaPlayer } = await import("dashjs");
+          if (cancelled) return;
+          const dash = MediaPlayer().create();
+          dashRef.current = dash;
+          dash.on(MediaPlayer.events.STREAM_INITIALIZED, clearLoadTimer);
+          dash.on(MediaPlayer.events.ERROR, () => scheduleRetry("Stream unavailable."));
+          dash.initialize(video, mediaSrc, true);
+          return;
+        }
+        if (contentType.includes("text/html")) {
+          scheduleRetry("The provider returned a page instead of a media stream.");
+          return;
+        }
+        startHls(mediaSrc);
+      } catch {
+        if (!cancelled) scheduleRetry("Stream unavailable.");
+      }
+    };
+    void startPlayback();
 
     return () => {
       cancelled = true;
+      probeController.abort();
       clearLoadTimer();
       video.removeEventListener("canplay", onCanPlay);
       video.removeEventListener("canplaythrough", onCanPlay);
@@ -319,8 +418,19 @@ export function HlsPlayer({ src, rawUrl, preferredHeight, sources, mirrors, titl
       if (onErr) video.removeEventListener("error", onErr);
       hlsRef.current?.destroy();
       hlsRef.current = null;
+      dashRef.current?.destroy();
+      dashRef.current = null;
     };
-  }, [effectiveSrc, retryNonce, preferredHeight, sources, rawUrl, useRaw]);
+  }, [
+    effectiveSrc,
+    retryNonce,
+    preferredHeight,
+    sources,
+    fallbackSrc,
+    sourceFailover,
+    sourceAttempt,
+    useFallback,
+  ]);
 
   const pickLevel = (idx: number) => {
     const hls = hlsRef.current;

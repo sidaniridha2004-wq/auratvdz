@@ -78,7 +78,7 @@ function LivePage() {
       crumbs={CRUMBS}
       kicker={liveCount > 0 ? `${liveCount} on air` : "Schedule"}
       title="Live events"
-      lede="Live matches from PrimeTV when available, with the Yacine schedule as backup. The channel guide follows the same primary/fallback order."
+      lede="Fixtures and broadcaster details come from the PrimeTV event package. Matched broadcasts open through the PrimeTV channel guide; Yacine remains a fallback for the channel directory only."
       aside={
         <>
           <SideNote title="Channel source">
@@ -117,9 +117,7 @@ function LivePage() {
           </button>
         </div>
         {eventError ? (
-          <Notice>
-            The PrimeTV and Yacine match feeds are unavailable. Try again in a minute.
-          </Notice>
+          <Notice>The PrimeTV match feeds are unavailable. Try again in a minute.</Notice>
         ) : ordered.length ? (
           <div className="grid gap-3 md:grid-cols-2">
             {ordered.map((event) => (
