@@ -181,6 +181,7 @@ function WatchLive() {
           <HlsPlayer
             key={slug}
             src={`/api/public/legacy-master?slug=${encodeURIComponent(slug)}`}
+            fallbackSrc={`/api/public/legacy-master?slug=${encodeURIComponent(slug)}&fallback=yacine&name=${encodeURIComponent(dbCh.name)}`}
             preferredHeight={preferredHeight}
             title={dbCh.name}
           />

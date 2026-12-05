@@ -3,6 +3,9 @@ import { serverSupabase } from "@/lib/admin-auth.server";
 import { signedProxyUrl, type ProxyTarget } from "@/lib/stream-sign.server";
 import { findChannelBySlug } from "@/lib/m3u-channels";
 import { getPrimeTvLiveEventStream, getPrimeTvStream } from "@/lib/primetv-api.server";
+import { findChannelForMatch, normaliseChannelName } from "@/lib/match-channel";
+import { discoverYacineConfig } from "@/lib/yacine-discovery.server";
+import { fetchYacineChannelVariants, fetchYacineDirectory } from "@/lib/yacine-api.server";
 
 // Redirects to a signed proxy URL. Database-managed channels are preferred;
 // the bundled catalogue is used when the database has no row for a fallback
@@ -26,6 +29,31 @@ function parsePipeUrl(raw: string): ProxyTarget | null {
   return t;
 }
 
+async function findYacineFallback(channelName: string): Promise<ProxyTarget | null> {
+  const wanted = normaliseChannelName(channelName);
+  if (!wanted) return null;
+
+  await discoverYacineConfig();
+  const directory = await fetchYacineDirectory();
+  const channel = findChannelForMatch(
+    channelName,
+    directory.channels.map((entry) => ({
+      slug: `yacine-${entry.id}`,
+      name: entry.name,
+      group: entry.categoryName,
+      logo: entry.logo,
+      url: "",
+    })),
+  );
+  const channelId = channel?.slug.match(/^yacine-(\d+)$/)?.[1];
+  if (!channel || !channelId || normaliseChannelName(channel.name) !== wanted) return null;
+
+  const streams = await fetchYacineChannelVariants(channelId);
+  const stream = [...streams].sort((a, b) => b.height - a.height)[0];
+  if (!stream) return null;
+  return { url: stream.url, ua: stream.userAgent, referer: stream.referer };
+}
+
 export const Route = createFileRoute("/api/public/legacy-master")({
   server: {
     handlers: {
@@ -36,8 +64,20 @@ export const Route = createFileRoute("/api/public/legacy-master")({
 
         const primeTvId = /^primetv-([a-z0-9-]{1,60})$/.exec(slug)?.[1];
         const primeEventId = /^footfy-(\d{1,20})$/.exec(slug)?.[1];
+        const fallback = url.searchParams.get("fallback");
         let target: ProxyTarget | null = null;
-        if (primeEventId) {
+        if (primeTvId && fallback === "yacine") {
+          try {
+            target = await findYacineFallback(url.searchParams.get("name") ?? "");
+            if (!target) return new Response("fallback stream not found", { status: 404 });
+          } catch (error) {
+            console.error(
+              "[auratv] Yacine fallback playback lookup failed:",
+              error instanceof Error ? error.message.slice(0, 300) : "upstream failure",
+            );
+            return new Response("fallback upstream error", { status: 502 });
+          }
+        } else if (primeEventId) {
           try {
             const stream = await getPrimeTvLiveEventStream(primeEventId);
             if (!stream) return new Response("not found", { status: 404 });
